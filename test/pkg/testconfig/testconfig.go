@@ -628,12 +628,13 @@ func (mode PTPMode) String() string {
 	}
 }
 
-// isTelcoGMMode is true for tgm / tgmoc / tgmbc. The gnss-sim WPC L2 overlay
-// must run only in these modes; otherwise DualNICBC solves onto worker1 GNSS
-// NICs (ens1f*) and CLOCK_REALTIME never locks on the BC.
+// isTelcoGMMode is true for every mode that runs a WPC T-GM: tgm / tbc /
+// tgmoc / tgmbc. The gnss-sim WPC L2 overlay must run only in these modes;
+// otherwise DualNICBC solves onto worker1 GNSS NICs (ens1f*) and
+// CLOCK_REALTIME never locks on the BC.
 func isTelcoGMMode(mode PTPMode) bool {
 	switch mode {
-	case TelcoGrandMasterClock, TelcoGMOC, TelcoGMBC:
+	case TelcoGrandMasterClock, TelcoBoundaryClock, TelcoGMOC, TelcoGMBC:
 		return true
 	default:
 		return false
