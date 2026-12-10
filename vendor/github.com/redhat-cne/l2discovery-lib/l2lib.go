@@ -320,6 +320,22 @@ func (config *L2DiscoveryConfig) PrintAllNICs() {
 
 // Gets the latest topology reports from the l2discovery pods
 func (config *L2DiscoveryConfig) getL2Disc(ptpInterfacesOnly bool) error {
+	// A previous attempt may have processed a subset of the pods before
+	// failing (e.g. a slow pod with no JSON_REPORT yet). It already appended
+	// those nodes to PtpIfList and filled the MAC and ClusterIndex maps while
+	// this attempt counts its index from zero again, so newly added interfaces
+	// get indexes that collide with the already-registered ones and the
+	// connectivity graph is built with the wrong size: LANs come out merged
+	// (ports of unrelated links glued together through the colliding indexes)
+	// or missing entirely, and the graph solver picks solutions for a topology
+	// that does not exist. Start every attempt from clean bookkeeping.
+	config.PtpIfList = []*exports.PtpIf{}
+	config.PortsGettingPTP = []*exports.PtpIf{}
+	config.PtpIfListUnfiltered = make(map[string]*exports.PtpIf)
+	config.ClusterMacs = make(map[exports.IfClusterIndex]string)
+	config.ClusterMacToInt = make(map[string]int)
+	config.ClusterIndexToInt = make(map[exports.IfClusterIndex]int)
+	config.ClusterIndexes = make(map[string]exports.IfClusterIndex)
 	config.DiscoveryMap = make(map[string]map[string]map[string]*exports.Neighbors)
 	index := 0
 	keys := make([]string, 0, len(config.L2DiscoveryPods))
