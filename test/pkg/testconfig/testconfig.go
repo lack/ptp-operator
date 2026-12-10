@@ -912,11 +912,9 @@ func CreatePtpConfigurationsWithRetryContext(ctx context.Context, maxAttempts in
 	return last
 }
 
-func initAndSolveProblems() {
-
+func initProblemStatements() {
 	// create maps
 	data.problems = make(map[string]*[][][]int)
-	data.solutions = make(map[string]*[][]int)
 	data.testClockRolesAlgoMapping = make(map[string]*[]int)
 
 	// initialize problems
@@ -1264,7 +1262,13 @@ func initAndSolveProblems() {
 			*data.problems[name],
 			*data.testClockRolesAlgoMapping[name],
 		)
+	}
+}
 
+func initAndSolveProblems() {
+	initProblemStatements()
+
+	for _, name := range enabledProblems {
 		// Solve problem
 		solver.GlobalConfig.Run(name)
 	}
