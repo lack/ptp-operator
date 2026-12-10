@@ -1602,7 +1602,14 @@ func envOrDefault(key, fallback string) string {
 // interfaces so the L2 graph solver treats them as Intel WPC with GNSS
 // (StepIsWPCNic / StepHasGNSSDevice) on netdevsim CI where real E810 PCI identity
 // is absent. Always applied when simulation is configured — including when L2 already
-// reports WPC — so GnssDevice is filled for InterfacesByPHCAndPins.
+// reports WPC — so GnssDevice is normalized for InterfacesByPHCAndPins.
+//
+// Netdevsim devices created with the wpc flag register real kernel GNSS devices that
+// l2discovery reports organically (e.g. "gnss1" on a WPC T-BC NIC). GnssDevice is
+// therefore set to the simulated NMEA device only for the T-GM anchor/sibling ports
+// (GNSS_SIM_IFACE1/2) and cleared everywhere else in the overlay set: only the ports
+// fed by gnss-sim may satisfy StepHasGNSSDevice, or the solver could anchor the grand-
+// master on a node whose GNSS device has no NMEA source and the T-GM would never lock.
 func ApplyIntegratedGnssSimWPCPCIOverlay() {
 	list := strings.TrimSpace(os.Getenv("GNSS_SIM_WPC_IFACES"))
 	if list == "" {
@@ -1617,6 +1624,10 @@ func ApplyIntegratedGnssSimWPCPCIOverlay() {
 	}
 	if len(want) == 0 {
 		return
+	}
+	gmPorts := map[string]struct{}{
+		strings.TrimSpace(os.Getenv("GNSS_SIM_IFACE1")): {},
+		strings.TrimSpace(os.Getenv("GNSS_SIM_IFACE2")): {},
 	}
 	gnssDev := envOrDefault("GNSS_SIM_NMEA_DEVICE", "gnss0")
 	// Kernel GNSS devices are short names (gnss0); PTY paths stay absolute for ts2phc.
@@ -1635,8 +1646,10 @@ func ApplyIntegratedGnssSimWPCPCIOverlay() {
 			p.IfPci.Subsystem = wpcSubsystem + " (gnss-sim CI)"
 		}
 		p.IfPTPCaps.HasPtpPins = true
-		if p.IfPTPCaps.GnssDevice == "" {
+		if _, isGM := gmPorts[p.InterfaceName]; isGM {
 			p.IfPTPCaps.GnssDevice = gnssDev
+		} else {
+			p.IfPTPCaps.GnssDevice = ""
 		}
 	}
 	for _, p := range l2lib.GlobalL2DiscoveryConfig.PtpIfList {
@@ -1645,5 +1658,11 @@ func ApplyIntegratedGnssSimWPCPCIOverlay() {
 	for _, p := range l2lib.GlobalL2DiscoveryConfig.PtpIfListUnfiltered {
 		patch(p)
 	}
-	logrus.Infof("Applied L2 WPC PCI overlay for netdevsim Telco GM: interfaces %v gnss=%s", want, gnssDev)
+	wantNames := make([]string, 0, len(want))
+	for name := range want {
+		wantNames = append(wantNames, name)
+	}
+	sort.Strings(wantNames)
+	logrus.Infof("Applied L2 WPC PCI overlay for netdevsim Telco GM: interfaces %v gnss=%s on GM ports %v",
+		wantNames, gnssDev, envOrDefault("GNSS_SIM_IFACE1", "ens1f0")+","+envOrDefault("GNSS_SIM_IFACE2", "ens1f1"))
 }
