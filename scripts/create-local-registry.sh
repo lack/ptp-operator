@@ -19,6 +19,17 @@ else
     update-ca-trust
 fi
 
+# The registry certificate is regenerated on every cluster rebuild. Installing
+# the CA in the system trust store is not enough for pushes: a long-running
+# `podman system service` caches the previously loaded cert pool in memory, so
+# pushes against the fresh certificate fail with x509 "certificate signed by
+# unknown authority" until that service happens to restart. Podman reads the
+# per-registry CA in /etc/containers/certs.d from disk on every push instead,
+# which works for freshly generated certificates without restarting anything.
+CERTS_D_DIR="/etc/containers/certs.d/$VM_IP"
+mkdir -p "$CERTS_D_DIR"
+cp ~/registry/registry.crt "$CERTS_D_DIR/ca.crt"
+
 podman run -d \
   --restart=always \
   --name registry \
