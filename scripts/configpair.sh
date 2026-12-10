@@ -9,8 +9,11 @@ set -euo pipefail
 #   <name of the interface on side 1 (ptp1)> <name of the interface on side 2 (ptp1)> \
 #   <port1 ptp clock ID A (/dev/ptpA)> <port2 ptp clock ID B (/dev/ptpB)> \
 #   <port1 container name> <port2 container name> <port1 pci ID> <port2 pci ID> \
-#   [wpc]
+#   [wpc] [wpc2]
 #   wpc=1 enables DPLL + GNSS emulation on the port1 (side 1) NIC (WPC NIC).
+#   wpc2=1 enables it on the port2 (side 2) NIC (also a WPC NIC). Ports created
+#   with wpc[wpc2]=1 register a GNSS character device; the first one created in
+#   the cluster becomes /dev/gnss0, which configGNSS.sh and the gnss-sim pod feed.
 
 NSIM_DEV_1_ID=$1
 NSIM_DEV_2_ID=$2
@@ -23,6 +26,7 @@ CONTAINER2=$8
 PCI1=$9
 PCI2=${10}
 WPC=${11:-0}
+WPC2=${12:-0}
 
 NSIM_DEV_1_SYS=/sys/bus/pci/devices/$PCI1
 NSIM_DEV_2_SYS=/sys/bus/pci/devices/$PCI2
@@ -107,7 +111,7 @@ cleanup_ns
 
 # Format: id pci clk [ports queues wpc] — wpc=1 enables DPLL + GNSS on that device.
 echo "$NSIM_DEV_1_ID $PCI1 $CLK1 1 1 $WPC" >$NSIM_DEV_SYS_NEW
-echo "$NSIM_DEV_2_ID $PCI2 $CLK2 1 1 0" >$NSIM_DEV_SYS_NEW
+echo "$NSIM_DEV_2_ID $PCI2 $CLK2 1 1 $WPC2" >$NSIM_DEV_SYS_NEW
 udevadm settle
 setup_ns
 
