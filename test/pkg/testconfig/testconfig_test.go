@@ -25,11 +25,12 @@ import (
 // mockL2Info implements l2lib.L2Info for unit testing preferDiffNodeSolution.
 type mockL2Info struct {
 	ifList []*exports.PtpIf
+	lans   *[][]int
 }
 
 func (m *mockL2Info) GetPtpIfList() []*exports.PtpIf                    { return m.ifList }
 func (m *mockL2Info) GetPtpIfListUnfiltered() map[string]*exports.PtpIf { return nil }
-func (m *mockL2Info) GetLANs() *[][]int                                 { return nil }
+func (m *mockL2Info) GetLANs() *[][]int                                 { return m.lans }
 func (m *mockL2Info) GetPortsGettingPTP() []*exports.PtpIf              { return nil }
 func (m *mockL2Info) SetL2Client(kubernetes.Interface, *rest.Config)    {}
 
