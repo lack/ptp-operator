@@ -502,8 +502,10 @@ flowchart TB
 ```
 
 Server 1 (worker) has the WPC NIC with `wpc=1` — DPLL + GNSS emulation is
-active on ens1f0 and ens1f1. The `configpair.sh` script's 11th argument
-(`[wpc]`) enables this on the side-1 NIC.
+active on ens1f0 and ens1f1. Server 2 nic1 (ens3f0, ens3f1, ens3f2) is a
+3-port WPC NIC created the same way: the `configpair.sh` script's 11th and
+12th arguments (`[wpc]` / `[wpc2]`) enable DPLL + GNSS emulation on the
+side-1 and side-2 devices of a pair.
 
 The PTP daemon DaemonSet mounts host `/dev` into the linuxptp container so
 it can access `/dev/gnssN`. The E810 plugin bundle is always applied because
@@ -519,6 +521,25 @@ gpsd/ubxtool initialization succeeds without real hardware.
 | `tgm` | WPC T-GM only (signal loss/recovery, clock class transitions, cloud events) |
 | `tgmoc` | WPC T-GM + downstream OC (same LAN) |
 | `tgmbc` | WPC T-GM + BC slave + BC master + optional downstream OC (cascading holdover) |
+| `tbc` | WPC T-BC (receiver + 2 transmitters on the 3-port WPC NIC) + local WPC T-GM |
+
+```mermaid
+flowchart LR
+    subgraph tbc_topo ["TBC Topology"]
+        gm3["WPC T-GM<br/>ens1f0 (worker)"]
+        receiver["T-BC receiver<br/>ens3f0 (worker2)"]
+        t1["T-BC transmitter 1<br/>ens3f1 (worker2)"]
+        t2["T-BC transmitter 2<br/>ens3f2 (worker2)"]
+        gm3 -->|"PTP"| receiver
+        receiver ---|"same WPC NIC"| t1
+        receiver ---|"same WPC NIC"| t2
+    end
+```
+
+In tbc mode `run-tests.sh` also lists the T-BC's ports in
+`GNSS_SIM_WPC_IFACES` so the L2 WPC overlay marks them for the graph solver;
+the T-GM anchor stays the only interface with a simulated `GnssDevice`, so
+the solver cannot anchor the grandmaster on the T-BC node.
 
 ```mermaid
 flowchart LR

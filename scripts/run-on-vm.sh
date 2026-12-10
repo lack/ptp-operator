@@ -5,7 +5,7 @@ export DKMS_MODE="${DKMS_MODE:-false}"
 # Stream child command output live (default: quiet, dump log only on failure).
 # Override with --verbose or RUN_ON_VM_VERBOSE=true|1|yes.
 RUN_ON_VM_VERBOSE="${RUN_ON_VM_VERBOSE:-false}"
-TEST_MODES="oc,bc,dualnicbc,dualnicbcha,dualfollower,tgm,tgmoc,tgmbc"
+TEST_MODES="oc,bc,dualnicbc,dualnicbcha,dualfollower,tgm,tbc,tgmoc,tgmbc"
 RUN_PHASE="all"
 REGISTRY_IP=""
 TARBALL=""

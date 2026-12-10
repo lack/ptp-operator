@@ -16,8 +16,8 @@
 #
 # Environment:
 # Environment:
-#   GNSS_SIM_DEPLOY=auto|on|off     Deploy gnss-sim for tgm/tgmoc/tgmbc (default: auto =
-#                                   only when a Kind netdevsim cluster is detected).
+#   GNSS_SIM_DEPLOY=auto|on|off     Deploy gnss-sim for modes running a WPC T-GM (tgm/tbc/tgmoc/tgmbc;
+#                                   default: auto = only when a Kind netdevsim cluster is detected).
 #   PTP_AUTH_ENABLED=true          Run tests with PTP authentication enabled
 #                                  (applies test-config/ptp-security.yaml).
 #
@@ -266,13 +266,14 @@ run_ginkgo_suite() {
   return "${ginkgo_rc}"
 }
 
-# gnss-sim (and GNSS_SIM_* env) is T-GM only. Exporting GNSS_SIM_IFACE* for
-# OC/BC/DualNIC* lets the WPC L2 overlay / solver pin DualNICBC onto worker1
-# GNSS NICs, and CLOCK_REALTIME never locks on the BC. Deploy the pod once
-# before the mode loop so we do not bounce it between suites.
+# gnss-sim (and GNSS_SIM_* env) is needed by every mode that runs a WPC T-GM.
+# Exporting GNSS_SIM_IFACE* for pure follower modes (OC/BC/DualNIC*) lets the WPC
+# L2 overlay / solver pin DualNICBC onto worker1 GNSS NICs, and CLOCK_REALTIME
+# never locks on the BC. Deploy the pod once before the mode loop so we do not
+# bounce it between suites.
 is_telco_gm_mode() {
   case "${1,,}" in
-    tgm|tgmoc|tgmbc) return 0 ;;
+    tgm|tgmoc|tgmbc|tbc) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -333,8 +334,8 @@ should_deploy_gnss_sim() {
   esac
 }
 
-# Export GNSS_SIM_* for the test framework for a T-GM mode run. Assumes the
-# pod was already deployed by deploy_gnss_sim.
+# Export GNSS_SIM_* for the test framework for a run whose mode operates a
+# WPC T-GM. Assumes the pod was already deployed by deploy_gnss_sim.
 export_gnss_sim_env() {
   export GNSS_SIM_API_PORT="${GNSS_SIM_API_PORT:-9200}"
   export GNSS_SIM_API_HOST="$(cat /tmp/gnss-sim-api-host 2>/dev/null || echo localhost)"
@@ -351,10 +352,18 @@ export_gnss_sim_env() {
   fi
   export GNSS_SIM_IFACE1="${GNSS_SIM_IFACE1:-ens1f0}"
   export GNSS_SIM_IFACE2="${GNSS_SIM_IFACE2:-ens1f1}"
+
+  # For tbc mode the L2 WPC overlay must also cover the 3-port T-BC NIC on the
+  # second worker (receiver + two transmitters), so the graph solver can
+  # satisfy the TBC problem's WPC constraints on both the T-GM and the T-BC.
+  local mode="${1:-}"
+  if [[ "${mode,,}" == "tbc" ]]; then
+    export GNSS_SIM_WPC_IFACES="${GNSS_SIM_WPC_IFACES:-${GNSS_SIM_IFACE1},${GNSS_SIM_IFACE2},ens3f0,ens3f1,ens3f2}"
+  fi
 }
 
 clear_gnss_sim_env() {
-  unset GNSS_SIM_API_HOST GNSS_SIM_NMEA_DEVICE GNSS_SIM_IFACE1 GNSS_SIM_IFACE2
+  unset GNSS_SIM_API_HOST GNSS_SIM_NMEA_DEVICE GNSS_SIM_IFACE1 GNSS_SIM_IFACE2 GNSS_SIM_WPC_IFACES
 }
 
 GNSS_SIM_DEPLOYED=0
@@ -365,16 +374,16 @@ if should_deploy_gnss_sim; then
 elif modes_include_telco_gm; then
   echo "Skipping gnss-sim deploy (GNSS_SIM_DEPLOY=${GNSS_SIM_DEPLOY:-auto}; Kind/netdevsim not detected — use GNSS_SIM_DEPLOY=on to force)"
 else
-  echo "Skipping gnss-sim deploy (no tgm/tgmoc/tgmbc in --mode)"
+  echo "Skipping gnss-sim deploy (no tgm/tbc/tgmoc/tgmbc in --mode)"
 fi
 
 overall_exit=0
 for mode in "${TEST_MODES[@]}"; do
   if is_telco_gm_mode "${mode}" && [[ "${GNSS_SIM_DEPLOYED}" -eq 1 ]]; then
-    echo "Exporting GNSS_SIM_* env for T-GM mode ${mode}"
-    export_gnss_sim_env
+    echo "Exporting GNSS_SIM_* env for WPC T-GM mode ${mode}"
+    export_gnss_sim_env "${mode}"
   else
-    echo "Clearing GNSS_SIM_* env for mode ${mode} (T-GM only: tgm, tgmoc, tgmbc)"
+    echo "Clearing GNSS_SIM_* env for mode ${mode} (WPC T-GM modes: tgm, tbc, tgmoc, tgmbc)"
     clear_gnss_sim_env
   fi
   if [[ "${RUN_KIND}" == "serial" || "${RUN_KIND}" == "both" ]]; then
