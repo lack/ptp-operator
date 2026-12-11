@@ -34,6 +34,7 @@ import (
 	"github.com/sirupsen/logrus"
 	v1 "k8s.io/api/apps/v1"
 	v1core "k8s.io/api/core/v1"
+	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -64,7 +65,8 @@ const (
 	DPLL_HOLDOVER      = 4
 )
 const (
-	ClockClassFreerun = 248
+	ClockClassFreerun   = 248
+	ClockClassOutOfSpec = 140 // G.8275.1 holdover out-of-spec; matches linuxptp-daemon's protocol.ClockClassOutOfSpec. The vendored facebook/time fbprotocol does not define it.
 )
 
 var (
@@ -3918,6 +3920,76 @@ var _ = Describe("["+strings.ToLower(DesiredMode.String())+"-serial]", Serial, f
 			})
 		})
 
+		Context("Simulated T-GM holdover out-of-spec tests", func() {
+			BeforeEach(func() {
+				if !ptphelper.IsGnssSimulatedCI() {
+					Skip("test valid only when gnss-sim PTY is used (hardware GNSS not present on cluster)")
+				}
+				if fullConfig.PtpModeDiscovered != testconfig.TelcoGrandMasterClock &&
+					fullConfig.PtpModeDiscovered != testconfig.TelcoGMOC &&
+					fullConfig.PtpModeDiscovered != testconfig.TelcoGMBC {
+					Skip("test valid for modes that run a local WPC T-GM (tgm, tgmoc, tgmbc)")
+				}
+				waitForWPCGMReady(fullConfig)
+			})
+
+			// The netdevsim DPLL mock ends holdover (-> FREERUN, class 248) 30 s
+			// after the simulated GNSS loss (NSIM_DPLL_HOLDOVER_TIMEOUT_SEC), so
+			// the out-of-spec phase must both start and be observed inside that
+			// window. The thresholds below drive the daemon's linear holdover
+			// model at slope = 1500/90 ≈ 16.7 ns/s, so the estimate passes
+			// MaxInSpecOffset (~100 ns) after ≈ 6 s of holdover: class 7 covers
+			// roughly the first 6 s, class 140 the remaining ~24 s.
+			const (
+				holdoverSpecMaxInSpecOffsetNS   = 100
+				holdoverSpecMaxHoldoverOffsetNS = 1500
+				holdoverSpecTimeoutSeconds      = 90
+			)
+
+			It("Testing simulated T-GM holdover goes out-of-spec after GNSS loss and re-locks on recovery", func() {
+				gmPod := getGMPod()
+				gmConfigName := (*ptpv1.PtpConfig)(fullConfig.DiscoveredGrandMasterPtpConfig).Name
+
+				waitForGMClockState := func(expected string) {
+					Eventually(func() bool {
+						buf, _, _ := pods.ExecCommand(client.Client, true, gmPod, pkg.PtpContainerName, []string{"curl", pkg.MetricsEndPoint})
+						ret, err := clockStateByProcesses(buf.String(), expected)
+						return err == nil && ret["GM"]
+					}, pkg.TimeoutIn3Minutes, 2*time.Second).Should(BeTrue(),
+						fmt.Sprintf("Expected GM clock_state process=GM to be %s", expected))
+				}
+
+				By("Lowering the WPC T-GM holdover thresholds so out-of-spec arrives early")
+				restoreSettings, err := setWPCGMHoldoverSettings(gmConfigName,
+					holdoverSpecMaxInSpecOffsetNS, holdoverSpecMaxHoldoverOffsetNS, holdoverSpecTimeoutSeconds)
+				Expect(err).NotTo(HaveOccurred(), "failed to set WPC T-GM holdover thresholds")
+				DeferCleanup(func() {
+					Expect(restoreSettings()).To(Succeed(), "failed to restore WPC T-GM plugins after holdover test")
+				})
+
+				By("Waiting for the T-GM to settle at class 6 with the new thresholds")
+				waitForGMClockClass(fullConfig, strconv.Itoa(int(fbprotocol.ClockClass6)))
+
+				By("Triggering GNSS signal loss via gnss-sim API")
+				Expect(ptphelper.GNSSSimSignalLoss()).To(Succeed(), "failed to trigger GNSS signal loss")
+				defer func() { _ = ptphelper.GNSSSimSignalRestore() }()
+
+				By("Waiting for the T-GM to announce holdover in-spec (class 7)")
+				waitForGMClockClass(fullConfig, strconv.Itoa(int(fbprotocol.ClockClass7)))
+
+				By("Waiting for the T-GM holdover to go out-of-spec (class 140) while GM stays in HOLDOVER")
+				waitForGMClockClass(fullConfig, strconv.Itoa(ClockClassOutOfSpec))
+				waitForGMClockState("2") // HOLDOVER: out-of-spec is still a holdover state
+
+				By("Restoring GNSS signal via gnss-sim API")
+				Expect(ptphelper.GNSSSimSignalRestore()).To(Succeed(), "failed to restore GNSS signal")
+
+				By("Waiting for the T-GM to re-lock at class 6")
+				waitForGMClockClass(fullConfig, strconv.Itoa(int(fbprotocol.ClockClass6)))
+				waitForGMClockState("1")
+			})
+		})
+
 		Context("Simulated T-GM Events verification (V2)", func() {
 			BeforeEach(func() {
 				if !ptphelper.IsGnssSimulatedCI() {
@@ -6941,6 +7013,79 @@ func updateAuthNegativeProfileConf(configName, profileName, desired string) erro
 		return fmt.Errorf("update PtpConfig %s: %w", configName, err)
 	}
 	return nil
+}
+
+// setWPCGMHoldoverSettings replaces the holdover thresholds the linuxptp-daemon
+// DPLL state machine uses for the given WPC T-GM PtpConfig's e810 plugin
+// (MaxInSpecOffset, LocalMaxHoldoverOffSet, LocalHoldoverTimeout). The
+// daemon's holdover model estimates drift at slope =
+// LocalMaxHoldoverOffSet/LocalHoldoverTimeout (ns/s) and the announced clock
+// class drops from 7 (in-spec holdover) to 140 (out-of-spec) once the estimate
+// passes MaxInSpecOffset. On hardware these knobs come from the profile
+// settings; on netdevsim the suite normally leaves them unset so the daemon
+// defaults (1500 ns/1500 ns/14400 s) apply, which never go out-of-spec within
+// a test run. The returned restore function puts the original plugin
+// configuration back and is idempotent.
+func setWPCGMHoldoverSettings(configName string, maxInSpecOffset, localMaxHoldoverOffset, holdoverTimeoutSeconds int) (func() error, error) {
+	ctx := context.Background()
+	ptpConfig, err := client.Client.PtpConfigs(pkg.PtpLinuxDaemonNamespace).Get(ctx, configName, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("get PtpConfig %s: %w", configName, err)
+	}
+	if len(ptpConfig.Spec.Profile) == 0 {
+		return nil, fmt.Errorf("PtpConfig %s has no profile", configName)
+	}
+	originalPlugins, err := json.Marshal(ptpConfig.Spec.Profile[0].Plugins)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot plugins of PtpConfig %s: %w", configName, err)
+	}
+
+	plugin := map[string]interface{}{}
+	if existing, ok := ptpConfig.Spec.Profile[0].Plugins["e810"]; ok && existing != nil {
+		if err := json.Unmarshal(existing.Raw, &plugin); err != nil {
+			return nil, fmt.Errorf("parse e810 plugin of PtpConfig %s: %w", configName, err)
+		}
+	}
+	plugin["settings"] = map[string]int{
+		"MaxInSpecOffset":        maxInSpecOffset,
+		"LocalMaxHoldoverOffSet": localMaxHoldoverOffset,
+		"LocalHoldoverTimeout":   holdoverTimeoutSeconds,
+	}
+	raw, err := json.Marshal(plugin)
+	if err != nil {
+		return nil, fmt.Errorf("serialize e810 plugin settings: %w", err)
+	}
+	if ptpConfig.Spec.Profile[0].Plugins == nil {
+		ptpConfig.Spec.Profile[0].Plugins = map[string]*apiextensions.JSON{}
+	}
+	ptpConfig.Spec.Profile[0].Plugins["e810"] = &apiextensions.JSON{Raw: raw}
+	if _, err := client.Client.PtpConfigs(pkg.PtpLinuxDaemonNamespace).Update(ctx, ptpConfig, metav1.UpdateOptions{}); err != nil {
+		return nil, fmt.Errorf("update PtpConfig %s with holdover settings: %w", configName, err)
+	}
+
+	restored := false
+	return func() error {
+		if restored {
+			return nil
+		}
+		restored = true
+		fresh, err := client.Client.PtpConfigs(pkg.PtpLinuxDaemonNamespace).Get(context.Background(), configName, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("get PtpConfig %s for restore: %w", configName, err)
+		}
+		var original map[string]*apiextensions.JSON
+		if err := json.Unmarshal(originalPlugins, &original); err != nil {
+			return fmt.Errorf("unmarshal original plugins of PtpConfig %s: %w", configName, err)
+		}
+		if len(fresh.Spec.Profile) == 0 {
+			return fmt.Errorf("PtpConfig %s has no profile at restore time", configName)
+		}
+		fresh.Spec.Profile[0].Plugins = original
+		if _, err := client.Client.PtpConfigs(pkg.PtpLinuxDaemonNamespace).Update(context.Background(), fresh, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("restore PtpConfig %s plugins: %w", configName, err)
+		}
+		return nil
+	}, nil
 }
 
 func setAuthNegativeSecretEntry(entryName string, data []byte) error {
