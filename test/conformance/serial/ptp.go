@@ -3986,8 +3986,24 @@ var _ = Describe("["+strings.ToLower(DesiredMode.String())+"-serial]", Serial, f
 				}, pkg.TimeoutIn5Minutes, pkg.Timeout10Seconds).Should(BeTrue(),
 					"daemon did not load the shortened holdover parameters; the out-of-spec transition cannot be observed")
 
-				By("Waiting for the T-GM to settle at class 6 with the new thresholds")
-				waitForGMClockClass(fullConfig, strconv.Itoa(int(fbprotocol.ClockClass6)))
+				By("Waiting for the T-GM to re-stabilize at class 6 after the render")
+				// The re-render restarts the monitoring processes (DPLL monitor,
+				// gpspipe, ...). Metrics can still briefly show class 6 from the
+				// pre-render state; triggering the loss in that window breaks the
+				// holdover announcement (the fresh state machine reports FREERUN or
+				// keeps the stale state instead of announcing class 7). Require the
+				// full GM chain - ptp4l class 6 and the GNSS source LOCKED - on
+				// fresh metrics before continuing.
+				Eventually(func() bool {
+					buf, _, _ := pods.ExecCommand(client.Client, true, gmPod, pkg.PtpContainerName, []string{"curl", pkg.MetricsEndPoint})
+					out := buf.String()
+					if !checkPtp4lClockClassInMetrics(out, strconv.Itoa(int(fbprotocol.ClockClass6))) {
+						return false
+					}
+					states, err := clockStateByProcesses(out, "1")
+					return err == nil && states["gnss"]
+				}, pkg.TimeoutIn3Minutes, 2*time.Second).Should(BeTrue(),
+					"GM did not re-stabilize at class 6 with GNSS LOCKED after loading the holdover thresholds")
 
 				By("Triggering GNSS signal loss via gnss-sim API")
 				Expect(ptphelper.GNSSSimSignalLoss()).To(Succeed(), "failed to trigger GNSS signal loss")
