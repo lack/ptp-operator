@@ -3960,12 +3960,31 @@ var _ = Describe("["+strings.ToLower(DesiredMode.String())+"-serial]", Serial, f
 				}
 
 				By("Lowering the WPC T-GM holdover thresholds so out-of-spec arrives early")
+				patchTime := time.Now()
 				restoreSettings, err := setWPCGMHoldoverSettings(gmConfigName,
 					holdoverSpecMaxInSpecOffsetNS, holdoverSpecMaxHoldoverOffsetNS, holdoverSpecTimeoutSeconds)
 				Expect(err).NotTo(HaveOccurred(), "failed to set WPC T-GM holdover thresholds")
 				DeferCleanup(func() {
 					Expect(restoreSettings()).To(Succeed(), "failed to restore WPC T-GM plugins after holdover test")
 				})
+
+				By("Waiting for the daemon to render the profile with the new thresholds")
+				// The operator -> node config map -> daemon render pipeline can lag
+				// the PtpConfig update by minutes on an freshly-settled cluster; the
+				// loss below must not run while the old holdover parameters are
+				// still active (the default 14400 s in-spec timer would hide class
+				// 140 for the rest of the run). Every daemon re-render logs this
+				// line when the DPLL state machine is created, so wait for the
+				// shortened parameters to actually be loaded.
+				newParamLog := fmt.Sprintf("MaxInSpec=%dns, LocalMaxOffset=%dns, Timeout=%ds",
+					holdoverSpecMaxInSpecOffsetNS, holdoverSpecMaxHoldoverOffsetNS, holdoverSpecTimeoutSeconds)
+				Eventually(func() bool {
+					matches, err := pods.GetPodLogsRegexSince(
+						pkg.PtpLinuxDaemonNamespace, gmPod.Name, pkg.PtpContainerName,
+						newParamLog, true, pkg.Timeout10Seconds, patchTime)
+					return err == nil && len(matches) > 0
+				}, pkg.TimeoutIn5Minutes, pkg.Timeout10Seconds).Should(BeTrue(),
+					"daemon did not load the shortened holdover parameters; the out-of-spec transition cannot be observed")
 
 				By("Waiting for the T-GM to settle at class 6 with the new thresholds")
 				waitForGMClockClass(fullConfig, strconv.Itoa(int(fbprotocol.ClockClass6)))
